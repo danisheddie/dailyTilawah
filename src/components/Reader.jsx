@@ -63,6 +63,7 @@ export default function Reader() {
   const [completion, setCompletion] = useState(null) // null | {justCompleted}
   const [undo, setUndo] = useState(null) // null | {snapshot, page} — reverse a mark
   const [glyphPages, setGlyphPages] = useState(() => new Set()) // QCF fonts ready
+  const glyphRetriesRef = useRef(0) // background self-heal attempts for this page
   const [showJump, setShowJump] = useState(false)
   const [showOptions, setShowOptions] = useState(false)
   const [showMenu, setShowMenu] = useState(false)
@@ -374,6 +375,33 @@ export default function Reader() {
     const id = setTimeout(() => setUndo(null), 6000)
     return () => clearTimeout(id)
   }, [undo, completion])
+
+  // Self-heal the glyph fonts: if any page font didn't load (a transient CDN
+  // failure), keep retrying in the background so the exact mushaf glyphs replace
+  // the Uthmani-text fallback without the reader needing a manual reload.
+  useEffect(() => {
+    glyphRetriesRef.current = 0
+  }, [page])
+  useEffect(() => {
+    if (mode !== 'list' || !data?.ayahs) return
+    const needed = new Set()
+    for (const a of data.ayahs) for (const w of a.words || []) needed.add(w.page)
+    const missing = [...needed].filter((p) => !glyphPages.has(p))
+    if (!missing.length || glyphRetriesRef.current >= 5) return
+    let cancelled = false
+    const id = setTimeout(async () => {
+      glyphRetriesRef.current += 1
+      const got = []
+      await Promise.all(
+        missing.map((p) => ensurePageFont(p).then(() => got.push(p)).catch(() => {}))
+      )
+      if (!cancelled && got.length) setGlyphPages((prev) => new Set([...prev, ...got]))
+    }, 2500)
+    return () => {
+      cancelled = true
+      clearTimeout(id)
+    }
+  }, [mode, data, glyphPages, page])
 
   // --- render --------------------------------------------------------------
   return (
